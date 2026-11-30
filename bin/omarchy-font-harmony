@@ -41,6 +41,33 @@ font_installed() {
   fc-list 2>/dev/null | grep -Fqi "$FONT_FAMILY"
 }
 
+zip_ok() {
+  printf '%s  %s\n' "$FONT_SHA256" "$1" | sha256sum -c --status 2>/dev/null
+}
+
+download_zip() {
+  rm -f "$FONT_ZIP.part"
+  if ! curl -fL --retry 3 --connect-timeout 15 --max-time 300 "$FONT_URL" -o "$FONT_ZIP.part"; then
+    return 1
+  fi
+  if ! zip_ok "$FONT_ZIP.part"; then
+    rm -f "$FONT_ZIP.part"
+    return 2
+  fi
+}
+
+# Huawei rotates the signed CDN link; AUR tracks the current URL and checksum.
+resolve_font_source() {
+  local pkgbuild url sha
+  pkgbuild=$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 30 \
+    "https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=ttf-harmonyos-sans" 2>/dev/null) || return 1
+  url=$(printf '%s\n' "$pkgbuild" | sed -n 's/.*zip::\(https[^"]*\).*/\1/p' | head -n 1)
+  sha=$(printf '%s\n' "$pkgbuild" | sed -n "s/^sha256sums=('\([0-9a-f]\{64\}\)').*/\1/p" | head -n 1)
+  [[ -n $url && -n $sha ]] || return 1
+  FONT_URL=$url
+  FONT_SHA256=$sha
+}
+
 ensure_fonts() {
   if font_installed; then
     return 0
@@ -48,18 +75,17 @@ ensure_fonts() {
 
   mkdir -p "$CACHE_DIR" "$FONT_DIR"
 
-  if [[ ! -f $FONT_ZIP ]] || ! printf '%s  %s\n' "$FONT_SHA256" "$FONT_ZIP" | sha256sum -c --status 2>/dev/null; then
+  if [[ ! -f $FONT_ZIP ]] || ! zip_ok "$FONT_ZIP"; then
     log "downloading HarmonyOS Sans"
-    if ! curl -fL --retry 3 --connect-timeout 15 --max-time 300 "$FONT_URL" -o "$FONT_ZIP.part"; then
-      rm -f "$FONT_ZIP.part"
-      notify "鸿蒙字体下载失败" "请检查网络后重试，或手动安装 HarmonyOS Sans SC。"
-      return 1
-    fi
-    if ! printf '%s  %s\n' "$FONT_SHA256" "$FONT_ZIP.part" | sha256sum -c --status 2>/dev/null; then
-      rm -f "$FONT_ZIP.part"
-      log "sha256 mismatch"
-      notify "字体包校验失败" "下载内容与预期不一致，已中止。"
-      return 1
+    if ! download_zip; then
+      log "pinned font source failed; resolving from AUR"
+      if resolve_font_source && download_zip; then
+        log "downloaded from AUR source"
+      else
+        rm -f "$FONT_ZIP.part"
+        notify "鸿蒙字体下载失败" "请检查网络后重试，或手动安装 HarmonyOS Sans SC。"
+        return 1
+      fi
     fi
     mv "$FONT_ZIP.part" "$FONT_ZIP"
   fi
