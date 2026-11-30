@@ -134,17 +134,12 @@ write_fontconfig() {
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
   <!-- Omarchy Font Harmony: UI and shell prefer HarmonyOS Sans SC. -->
+  <!-- Only sans-serif is remapped: mapping monospace would also hijack the CJK
+       fallback of every terminal, replacing the monospace CJK face (and the
+       column alignment) with this proportional UI font. -->
   <match target="pattern">
     <test name="family" qual="any">
       <string>sans-serif</string>
-    </test>
-    <edit name="family" mode="prepend_first" binding="strong">
-      <string>${FONT_FAMILY}</string>
-    </edit>
-  </match>
-  <match target="pattern">
-    <test name="family" qual="any">
-      <string>monospace</string>
     </test>
     <edit name="family" mode="prepend_first" binding="strong">
       <string>${FONT_FAMILY}</string>
@@ -176,8 +171,14 @@ apply_on() {
   gtk_font=$(read_gtk_font)
   gtk_doc=$(read_gtk_doc_font)
   mono=$(omarchy font current 2>/dev/null || true)
-  [[ -n $mono ]] || mono=$(fc-match -f '%{family[0]}' monospace 2>/dev/null || true)
-  [[ -n $mono ]] || mono="JetBrainsMono Nerd Font"
+  # The plugin's own fontconfig can make the monospace lookup report this family
+  # back; never pin a proportional UI font as the terminal's monospace family.
+  if [[ -z $mono || $mono == *"$FONT_FAMILY"* || $mono == "鸿蒙黑体" ]]; then
+    mono=$(fc-match -f '%{family[0]}' "monospace" 2>/dev/null || true)
+  fi
+  if [[ -z $mono || $mono == *"$FONT_FAMILY"* || $mono == "鸿蒙黑体" ]]; then
+    mono="JetBrainsMono Nerd Font"
+  fi
 
   printf '%s\n' "$gtk_font" >"$STATE_DIR/gtk-font"
   printf '%s\n' "$gtk_doc" >"$STATE_DIR/gtk-doc-font"
