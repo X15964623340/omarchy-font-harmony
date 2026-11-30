@@ -1,0 +1,5 @@
+.DS_Store
+*.zip
+*.ttf
+*.otf
+__pycache__/

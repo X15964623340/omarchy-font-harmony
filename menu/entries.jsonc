@@ -1,0 +1,20 @@
+// Paste these two entries inside the top-level object of
+// ~/.config/omarchy/extensions/omarchy-menu.jsonc
+// (or just run ./install.sh, which merges them automatically).
+{
+  "appearance.harmony-font": {
+    "icon": "字",
+    "label": "使用鸿蒙字体",
+    "description": "界面、状态栏和菜单切换为 HarmonyOS Sans SC，终端保持等宽字体",
+    "aliases": ["harmony-font", "鸿蒙字体", "harmonyos-font"],
+    "action": "setsid -f \"$HOME/.local/bin/omarchy-font-harmony\" on",
+    "when": "! \"$HOME/.local/bin/omarchy-font-harmony\" status"
+  },
+  "appearance.harmony-font-reset": {
+    "icon": "字",
+    "label": "恢复原字体",
+    "description": "回到使用鸿蒙字体之前的界面和状态栏字体",
+    "action": "setsid -f \"$HOME/.local/bin/omarchy-font-harmony\" off",
+    "when": "\"$HOME/.local/bin/omarchy-font-harmony\" status"
+  }
+}

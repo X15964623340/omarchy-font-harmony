@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Toggle HarmonyOS Sans SC for the desktop UI, bar and menu.
+# Terminals keep their explicit monospace family.
+set -euo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/font-harmony"
+FONT_DIR="$HOME/.local/share/fonts/harmonyos-sans"
+FONT_CONF="$HOME/.config/fontconfig/conf.d/70-harmony-ui.conf"
+FONT_FAMILY="HarmonyOS Sans SC"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-font-harmony"
+FONT_ZIP="$CACHE_DIR/harmonyos-sans.zip"
+FONT_URL="https://alliance-communityfile-drcn.dbankcdn.com/FileServer/getFile/cmtyManage/011/111/111/0000000000011111111.20260611171743.77886644144213121813005934094365:50001231000000:2800:0CCF575ADA0FCAD85EE25909C15C402A40FA94ABCCFEFC5BD37061A6B94239FF.zip"
+FONT_SHA256="2d129ad1b7f8193b9b7be54d126d79b6d02170dd166422bea18d84b2ce55a2aa"
+KITTY_CONF="$HOME/.config/kitty/kitty.conf"
+ACTIVE="$STATE_DIR/active"
+LOG="$STATE_DIR/font-harmony.log"
+
+usage() {
+  cat <<EOF
+Usage: omarchy-font-harmony [status|on|off|toggle|install]
+
+  status   Exit 0 when HarmonyOS Sans SC is active (used by the menu check)
+  on       Install if needed, then apply to UI, bar and menu
+  off      Restore the fonts that were in use before
+  toggle   Switch to the other state
+  install  Only download and install the font files
+EOF
+}
+
+log() {
+  mkdir -p "$STATE_DIR"
+  printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"
+}
+
+notify() {
+  command -v omarchy-notification-send >/dev/null 2>&1 || return 0
+  omarchy-notification-send -u normal "$1" "${2:-}" >/dev/null 2>&1 || true
+}
+
+font_installed() {
+  fc-list 2>/dev/null | grep -Fqi "$FONT_FAMILY"
+}
+
+ensure_fonts() {
+  if font_installed; then
+    return 0
+  fi
+
+  mkdir -p "$CACHE_DIR" "$FONT_DIR"
+
+  if [[ ! -f $FONT_ZIP ]] || ! printf '%s  %s\n' "$FONT_SHA256" "$FONT_ZIP" | sha256sum -c --status 2>/dev/null; then
+    log "downloading HarmonyOS Sans"
+    if ! curl -fL --retry 3 --connect-timeout 15 --max-time 300 "$FONT_URL" -o "$FONT_ZIP.part"; then
+      rm -f "$FONT_ZIP.part"
+      notify "鸿蒙字体下载失败" "请检查网络后重试，或手动安装 HarmonyOS Sans SC。"
+      return 1
+    fi
+    if ! printf '%s  %s\n' "$FONT_SHA256" "$FONT_ZIP.part" | sha256sum -c --status 2>/dev/null; then
+      rm -f "$FONT_ZIP.part"
+      log "sha256 mismatch"
+      notify "字体包校验失败" "下载内容与预期不一致，已中止。"
+      return 1
+    fi
+    mv "$FONT_ZIP.part" "$FONT_ZIP"
+  fi
+
+  local tmp
+  tmp=$(mktemp -d)
+  if ! unzip -q -o "$FONT_ZIP" -d "$tmp"; then
+    rm -rf "$tmp"
+    notify "字体包解压失败" "压缩包可能已损坏。"
+    return 1
+  fi
+
+  find "$tmp" -type f -iname '*.ttf' ! -path '*/__MACOSX/*' -exec cp -f '{}' "$FONT_DIR/" \;
+  rm -rf "$tmp"
+  fc-cache -f "$FONT_DIR" >/dev/null 2>&1 || fc-cache -f >/dev/null 2>&1
+
+  if ! font_installed; then
+    notify "字体安装失败" "fc-list 里找不到 HarmonyOS Sans SC。"
+    return 1
+  fi
+  log "installed HarmonyOS Sans SC into $FONT_DIR"
+}
+
+read_gtk_font() {
+  gsettings get org.gnome.desktop.interface font-name 2>/dev/null | sed -e "s/^'//" -e "s/'$//"
+}
+
+read_gtk_doc_font() {
+  gsettings get org.gnome.desktop.interface document-font-name 2>/dev/null | sed -e "s/^'//" -e "s/'$//"
+}
+
+font_size() {
+  local value=$1 fallback=$2 size
+  size=${value##* }
+  if [[ $size =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    printf '%s' "$size"
+  else
+    printf '%s' "$fallback"
+  fi
+}
+
+write_fontconfig() {
+  mkdir -p "${FONT_CONF%/*}"
+  cat >"$FONT_CONF" <<XML
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <!-- Omarchy Font Harmony: UI and shell prefer HarmonyOS Sans SC. -->
+  <match target="pattern">
+    <test name="family" qual="any">
+      <string>sans-serif</string>
+    </test>
+    <edit name="family" mode="prepend_first" binding="strong">
+      <string>${FONT_FAMILY}</string>
+    </edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any">
+      <string>monospace</string>
+    </test>
+    <edit name="family" mode="prepend_first" binding="strong">
+      <string>${FONT_FAMILY}</string>
+    </edit>
+  </match>
+</fontconfig>
+XML
+}
+
+pin_kitty_font() {
+  local mono=$1
+  [[ -f $KITTY_CONF ]] || return 0
+  if ! grep -qE '^[[:space:]]*font_family[[:space:]]+' "$KITTY_CONF"; then
+    printf '\n# Kept monospace by omarchy-font-harmony\nfont_family %s\n' "$mono" >>"$KITTY_CONF"
+  fi
+  pkill -USR1 kitty 2>/dev/null || true
+}
+
+apply_on() {
+  if [[ -f $ACTIVE ]]; then
+    return 0
+  fi
+
+  ensure_fonts || return 1
+
+  mkdir -p "$STATE_DIR"
+
+  local gtk_font gtk_doc mono size doc_size
+  gtk_font=$(read_gtk_font)
+  gtk_doc=$(read_gtk_doc_font)
+  mono=$(omarchy font current 2>/dev/null || true)
+  [[ -n $mono ]] || mono=$(fc-match -f '%{family[0]}' monospace 2>/dev/null || true)
+  [[ -n $mono ]] || mono="JetBrainsMono Nerd Font"
+
+  printf '%s\n' "$gtk_font" >"$STATE_DIR/gtk-font"
+  printf '%s\n' "$gtk_doc" >"$STATE_DIR/gtk-doc-font"
+  printf '%s\n' "$mono" >"$STATE_DIR/mono-family"
+  if [[ -f $KITTY_CONF ]]; then
+    cp -f "$KITTY_CONF" "$STATE_DIR/kitty.conf.bak"
+  fi
+
+  write_fontconfig
+  fc-cache -f >/dev/null 2>&1 || true
+
+  size=$(font_size "$gtk_font" 11)
+  doc_size=$(font_size "$gtk_doc" 12)
+  gsettings set org.gnome.desktop.interface font-name "$FONT_FAMILY $size" 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface document-font-name "$FONT_FAMILY $doc_size" 2>/dev/null || true
+
+  # Terminal family stays explicit even though the monospace alias changes.
+  pin_kitty_font "$mono"
+
+  touch "$ACTIVE"
+  log "enabled UI font: $FONT_FAMILY (previous mono: $mono)"
+
+  if ! omarchy-restart-shell; then
+    log "shell restart failed"
+    notify "字体已切换，但状态栏未重启" "请手动运行 omarchy restart shell。"
+    return 0
+  fi
+
+  notify "鸿蒙字体已启用" "界面、状态栏和菜单使用 HarmonyOS Sans SC；终端仍用 $mono。已打开的 GTK/Qt 应用需要重开一次。"
+}
+
+apply_off() {
+  if [[ ! -f $ACTIVE ]]; then
+    return 0
+  fi
+
+  rm -f "$FONT_CONF"
+  fc-cache -f >/dev/null 2>&1 || true
+
+  local gtk_font gtk_doc
+  gtk_font=$(cat "$STATE_DIR/gtk-font" 2>/dev/null || true)
+  gtk_doc=$(cat "$STATE_DIR/gtk-doc-font" 2>/dev/null || true)
+  [[ -n $gtk_font ]] && gsettings set org.gnome.desktop.interface font-name "$gtk_font" 2>/dev/null || true
+  [[ -n $gtk_doc ]] && gsettings set org.gnome.desktop.interface document-font-name "$gtk_doc" 2>/dev/null || true
+
+  if [[ -f $STATE_DIR/kitty.conf.bak ]]; then
+    cp -f "$STATE_DIR/kitty.conf.bak" "$KITTY_CONF"
+    pkill -USR1 kitty 2>/dev/null || true
+  fi
+
+  rm -f "$ACTIVE"
+  log "restored previous fonts"
+
+  if ! omarchy-restart-shell; then
+    log "shell restart failed on restore"
+    notify "字体已恢复，但状态栏未重启" "请手动运行 omarchy restart shell。"
+    return 0
+  fi
+
+  notify "已恢复原字体" "界面和状态栏回到切换前的字体。已打开的 GTK/Qt 应用需要重开一次。"
+}
+
+case "${1:-toggle}" in
+status)
+  [[ -f $ACTIVE ]]
+  ;;
+on)
+  apply_on
+  ;;
+off)
+  apply_off
+  ;;
+toggle)
+  if [[ -f $ACTIVE ]]; then apply_off; else apply_on; fi
+  ;;
+install)
+  ensure_fonts
+  ;;
+-h | --help | help)
+  usage
+  ;;
+*)
+  usage
+  exit 2
+  ;;
+esac
